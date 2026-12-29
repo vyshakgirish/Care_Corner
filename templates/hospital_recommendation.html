@@ -200,8 +200,8 @@
 <body>
   <h1>Find Hospitals</h1>
 
-  <form action="{{ url_for('hospital_recommendation.recommend_hospital') }}" method="get">
-    <label for="disease">Select your specialty</label>
+  <form onsubmit="return false">
+    <label for="disease">Preferred specialty (optional)</label>
     <select name="disease" id="disease">
       <option value="">Select</option>
       {% for specialty in hospital_data.keys() %}
@@ -210,35 +210,192 @@
         </option>
       {% endfor %}
     </select>
-    <button type="submit">Get Recommendations</button>
   </form>
 
-  {% if recommended_hospitals %}
-  <div id="results">
-    <h3>Recommended Hospitals for {{ selected_disease.title() }}:</h3>
-    <ul>
-      {% for hospital in recommended_hospitals %}
-        <li>
-          <strong>{{ hospital.name }}</strong><br>
-          Contact: {{ hospital.contact }}
-          <div class="icons">
-            <a href="{{ hospital.website }}" target="_blank">
-              <i class="fa-solid fa-globe"></i> Website
-            </a>
-            <a href="{{ hospital.location }}" target="_blank">
-              <i class="fa-solid fa-map-marker-alt"></i> Location
-            </a>
-          </div>
-        </li>
-      {% endfor %}
-    </ul>
-  </div>
-  {% endif %}
  <a href="{{ url_for('home') }}" class="back-home">
     <img src="https://img.icons8.com/ios-filled/20/ffffff/home.png" alt="Home Icon">
     Back to Home
   </a>
 
+
+  <section id="nearby">
+    <h3>Hospitals near you</h3>
+    <p id="emergency" role="status">In an emergency, call your local emergency number. Set your location to see it.</p>
+    <p><small>If you allow it, your location, or the place you type, is sent to OpenStreetMap services (Nominatim and Overpass) to find hospitals. This app does not save it.</small></p>
+    <button type="button" id="locate">Use my location</button>
+    <form id="manual">
+      <label for="place">Or enter a location</label>
+      <input id="place" required placeholder="Town, area or postcode, and country">
+      <button type="submit" id="go">Search</button>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="nearby-list"></ul>
+    <p><small>Search data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></small></p>
+  </section>
+  <style>
+    #manual { padding: 0; margin: 15px auto; box-shadow: none; background: none; }
+    #place { width: 90%; padding: 10px; margin-bottom: 10px; }
+    #emergency { font-weight: bold; color: #c0392b; }
+    #nearby { background: rgba(255,255,255,.95); max-width: 650px; margin: 30px auto; padding: 25px; border-radius: 12px; }
+    #nearby ul { list-style: none; padding: 0; }
+    #nearby li { background: #f8f9f9; margin-bottom: 12px; padding: 12px; border-radius: 8px; }
+    #nearby li a { margin: 0 8px; }
+  </style>
+  <script>
+  (() => {
+    const btn = document.getElementById('locate');
+    const status = document.getElementById('status');
+    const list = document.getElementById('nearby-list');
+    const tagFor = { 'general medicine': 'general', 'emergency medicine': 'emergency',
+      'orthopedics': 'orthop', 'neurology': 'neurology', 'pediatrics': 'paediatric' };
+
+    // Medical emergency / ambulance numbers by ISO country code
+    const numbers = {
+      in: ['112', '108'], us: ['911'], ca: ['911'], mx: ['911'], ph: ['911'],
+      gb: ['999', '112'], ie: ['112', '999'], au: ['000'], nz: ['111'],
+      ch: ['144', '112'], no: ['113'], jp: ['119'], kr: ['119'], cn: ['120'],
+      hk: ['999'], sg: ['995'], my: ['999'], lk: ['1990'], bd: ['999'], np: ['102'],
+      pk: ['1122', '115'], ae: ['998'], sa: ['997', '911'], qa: ['999'], kw: ['112'],
+      om: ['9999'], bh: ['999'], za: ['10177', '112'], br: ['192'], ru: ['103', '112'],
+      tr: ['112'], th: ['1669'], vn: ['115'], il: ['101']
+    };
+    'at be bg hr cy cz dk ee fi fr de gr hu is it lv lt lu mt nl pl pt ro sk si es se'
+      .split(' ').forEach(c => numbers[c] = ['112']);
+    const nominatim = 'https://nominatim.openstreetmap.org/';
+
+    function showEmergency(code, country) {
+      const box = document.getElementById('emergency');
+      const nums = numbers[code];
+      if (!nums) {
+        box.textContent = 'Emergency number not listed for this area. Check the local number; 112 works on many mobile phones.';
+        return;
+      }
+      box.textContent = `Emergency in ${country || code.toUpperCase()}: `;
+      nums.forEach((n, i) => {
+        const a = document.createElement('a');
+        a.href = 'tel:' + n; a.textContent = n;
+        box.append(i ? ' or ' : '', a);
+      });
+    }
+
+    async function getJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(res.status);
+      return res.json();
+    }
+
+    const form = document.getElementById('manual');
+    const go = document.getElementById('go');
+    function busy(on) { btn.disabled = go.disabled = on; }
+
+    function reset() {
+      list.textContent = '';
+      document.getElementById('emergency').textContent = 'In an emergency, call your local emergency number.';
+    }
+
+    async function search(lat, lon) {
+      status.textContent = 'Searching…';
+      try {
+        let places = await query(lat, lon, 10000);
+        if (!places.length) places = await query(lat, lon, 30000);
+        show(places, lat, lon);
+        status.textContent = places.length ? 'Call ahead to confirm services.' : 'No hospitals found within 30 km.';
+      } catch (e) {
+        status.textContent = 'Could not load hospitals. Please try again.';
+      }
+    }
+
+    form.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const text = document.getElementById('place').value.trim();
+      if (!text) return;
+      reset(); busy(true);
+      status.textContent = 'Finding that place…';
+      try {
+        const [hit] = await getJSON(nominatim + 'search?' + new URLSearchParams(
+          { q: text, format: 'jsonv2', limit: 1, addressdetails: 1, 'accept-language': 'en' }));
+        if (!hit) {
+          status.textContent = 'Place not found. Try adding the district, state or country.';
+        } else {
+          showEmergency(hit.address?.country_code, hit.address?.country);
+          await search(+hit.lat, +hit.lon);
+          status.textContent = `Searched near ${hit.display_name}. ${status.textContent}`;
+        }
+      } catch (e) {
+        status.textContent = 'Could not look up that place. Please try again.';
+      }
+      busy(false);
+    });
+
+    function km(a, b, c, d) {
+      const r = Math.PI / 180;
+      const h = Math.sin((c - a) * r / 2) ** 2 +
+        Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2;
+      return 12742 * Math.asin(Math.sqrt(h));
+    }
+
+    async function query(lat, lon, radius) {
+      const q = `[out:json][timeout:25];nwr["amenity"="hospital"](around:${radius},${lat},${lon});out center tags;`;
+      const res = await fetch('https://overpass-api.de/api/interpreter',
+        { method: 'POST', body: new URLSearchParams({ data: q }) });
+      if (!res.ok) throw new Error(res.status);
+      return (await res.json()).elements.filter(e => e.tags && e.tags.name);
+    }
+
+    function link(li, text, href) {
+      const a = document.createElement('a');
+      a.textContent = text; a.href = href; a.target = '_blank'; a.rel = 'noopener';
+      li.appendChild(a);
+    }
+
+    function show(places, lat, lon) {
+      const want = tagFor[document.getElementById('disease').value];
+      const items = places.map(e => {
+        const y = e.lat ?? e.center.lat, x = e.lon ?? e.center.lon, t = e.tags;
+        const match = !!want && ((t['healthcare:speciality'] || '').includes(want) ||
+          (want === 'emergency' && t.emergency === 'yes'));
+        return { t, y, x, match, d: km(lat, lon, y, x) };
+      }).sort((a, b) => (b.match - a.match) || (a.d - b.d)).slice(0, 10);
+
+      for (const h of items) {
+        const li = document.createElement('li');
+        const name = document.createElement('strong');
+        name.textContent = h.t.name;
+        const info = document.createElement('div');
+        info.textContent = `${h.d.toFixed(1)} km (straight line)` + (h.match ? ' · specialty listed' : '');
+        li.append(name, info);
+        const phone = h.t.phone || h.t['contact:phone'];
+        if (phone) link(li, phone, 'tel:' + phone.split(';')[0].replace(/\s/g, ''));
+        const web = h.t.website || h.t['contact:website'];
+        if (web && /^https?:/i.test(web)) link(li, 'Website', web);
+        link(li, 'Directions', `https://www.google.com/maps/dir/?api=1&destination=${h.y},${h.x}`);
+        list.appendChild(li);
+      }
+    }
+
+    btn.addEventListener('click', () => {
+      reset();
+      if (!navigator.geolocation) { status.textContent = 'Your browser does not support location. Enter a place instead.'; return; }
+      busy(true);
+      status.textContent = 'Waiting for your permission…';
+      navigator.geolocation.getCurrentPosition(async pos => {
+        const { latitude: lat, longitude: lon } = pos.coords;
+        // Look up the country without holding back the hospital search
+        getJSON(nominatim + 'reverse?' + new URLSearchParams(
+          { lat, lon, format: 'jsonv2', zoom: 3, 'accept-language': 'en' }))
+          .then(r => showEmergency(r.address?.country_code, r.address?.country))
+          .catch(() => showEmergency());
+        await search(lat, lon);
+        busy(false);
+      }, err => {
+        status.textContent = (err.code === 1 ? 'Location permission was not given.' : 'Could not get your location.')
+          + ' Enter a place below instead.';
+        busy(false);
+        document.getElementById('place').focus();
+      }, { timeout: 10000 });
+    });
+  })();
+  </script>
 
   <!-- Sparkle Cursor -->
   <script>
