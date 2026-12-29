@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find hospitals | Care Corner</title>
+<link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --green:#146c4a; --ink:#17271f; --muted:#5b6b63; --line:#dbe3de; --bg:#f4f7f5; --red:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 'Source Sans 3', system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  .layout { display:grid; grid-template-columns:320px 1fr; min-height:100vh; }
+  aside { background:#fff; border-right:1px solid var(--line); padding:24px; }
+  .side { position:sticky; top:24px; display:flex; flex-direction:column; gap:14px; }
+  .back, .credit a { color:var(--green); }
+  .back { align-self:flex-start; }
+  h1 { font-size:1.6rem; margin:0; }
+  label { display:block; font-weight:600; margin-bottom:6px; }
+  select, input, button { width:100%; padding:10px 12px; font:inherit; border-radius:6px; border:1px solid var(--line); background:#fff; }
+  button { background:var(--green); border-color:var(--green); color:#fff; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  #go { margin-top:8px; background:#fff; color:var(--green); }
+  :focus-visible { outline:3px solid #e2a100; outline-offset:2px; }
+  #emergency { margin:0; padding-top:14px; border-top:1px solid var(--line); color:var(--red); font-weight:700; }
+  #emergency a { color:inherit; }
+  .credit { font-size:.8rem; color:var(--muted); margin:0; }
+  main { padding:32px; max-width:820px; width:100%; }
+  #status { margin:0 0 16px; color:var(--muted); }
+  ul { list-style:none; margin:0; padding:0; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-bottom:12px; }
+  .top { display:flex; justify-content:space-between; gap:16px; }
+  h2 { font-size:1.15rem; margin:0; }
+  .dist { white-space:nowrap; font-weight:600; color:var(--green); }
+  .address { margin:4px 0 0; color:var(--muted); }
+  .badge { display:inline-block; margin-top:8px; padding:2px 8px; border-radius:4px; background:#e3f1ea; color:var(--green); font-size:.85rem; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+  .actions a { padding:6px 16px; border:1px solid var(--line); border-radius:6px; color:var(--ink); text-decoration:none; font-weight:600; }
+  .actions a.primary { background:var(--green); border-color:var(--green); color:#fff; }
+  dialog { width:min(380px, 92vw); border:0; border-radius:12px; padding:28px; color:var(--ink); text-align:center; }
+  dialog::backdrop { background:rgba(23,39,31,.55); }
+  dialog h2 { margin-bottom:18px; font-size:1.35rem; }
+  dialog button + button { margin-top:8px; background:#fff; color:var(--green); }
+  @media (max-width:720px) {
+    .layout { display:block; }
+    aside { border-right:0; border-bottom:1px solid var(--line); }
+    .side { position:static; }
+    main { padding:20px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="side">
+      <a class="back" href="{{ url_for('home') }}" aria-label="Home" title="Home"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"/></svg></a>
+      <h1>Find hospitals</h1>
+      <div>
+        <label for="disease">Specialty</label>
+        <select id="disease">
+          <option value="">Any</option>
+          {% for specialty in hospital_data.keys() %}
+          <option value="{{ specialty }}">{{ specialty.title() }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="button" id="locate">Use my location</button>
+      <form id="manual">
+        <label for="place">Or enter a location</label>
+        <input id="place" required placeholder="Town or postcode">
+        <button type="submit" id="go">Search</button>
+      </form>
+      <p id="emergency" role="status">In an emergency, call your local emergency number.</p>
+      <p class="credit">Data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></p>
+    </div>
+  </aside>
+  <main>
+    <p id="status" role="status">Choose a location to see nearby hospitals.</p>
+    <ul id="nearby-list"></ul>
+  </main>
+</div>
+<dialog id="ask" aria-labelledby="ask-title">
+  <h2 id="ask-title">Find hospitals near you</h2>
+  <button type="button" id="allow">Use my current location</button>
+  <button type="button" id="skip">Enter location manually</button>
+</dialog>
+<script>
+  (() => {
+    const btn = document.getElementById('locate');
+    const status = document.getElementById('status');
+    const list = document.getElementById('nearby-list');
+    const tagFor = { 'general medicine': 'general', 'emergency medicine': 'emergency',
+      'orthopedics': 'orthop', 'neurology': 'neurology', 'pediatrics': 'paediatric' };
+
+    // Medical emergency / ambulance numbers by ISO country code
+    const numbers = {
+      in: ['112', '108'], us: ['911'], ca: ['911'], mx: ['911'], ph: ['911'],
+      gb: ['999', '112'], ie: ['112', '999'], au: ['000'], nz: ['111'],
+      ch: ['144', '112'], no: ['113'], jp: ['119'], kr: ['119'], cn: ['120'],
+      hk: ['999'], sg: ['995'], my: ['999'], lk: ['1990'], bd: ['999'], np: ['102'],
+      pk: ['1122', '115'], ae: ['998'], sa: ['997', '911'], qa: ['999'], kw: ['112'],
+      om: ['9999'], bh: ['999'], za: ['10177', '112'], br: ['192'], ru: ['103', '112'],
+      tr: ['112'], th: ['1669'], vn: ['115'], il: ['101']
+    };
+    'at be bg hr cy cz dk ee fi fr de gr hu is it lv lt lu mt nl pl pt ro sk si es se'
+      .split(' ').forEach(c => numbers[c] = ['112']);
+    const nominatim = 'https://nominatim.openstreetmap.org/';
+
+    function showEmergency(code, country) {
+      const box = document.getElementById('emergency');
+      const nums = numbers[code];
+      if (!nums) {
+        box.textContent = 'Emergency number not listed for this area. Check the local number; 112 works on many mobile phones.';
+        return;
+      }
+      box.textContent = `Emergency in ${country || code.toUpperCase()}: `;
+      nums.forEach((n, i) => {
+        const a = document.createElement('a');
+        a.href = 'tel:' + n; a.textContent = n;
+        box.append(i ? ' or ' : '', a);
+      });
+    }
+
+    async function getJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(res.status);
+      return res.json();
+    }
+
+    const form = document.getElementById('manual');
+    const go = document.getElementById('go');
+    function busy(on) { btn.disabled = go.disabled = on; }
+
+    function reset() {
+      list.textContent = '';
+      document.getElementById('emergency').textContent = 'In an emergency, call your local emergency number.';
+    }
+
+    async function search(lat, lon) {
+      status.textContent = 'Searching…';
+      try {
+        let places = await query(lat, lon, 10000);
+        if (!places.length) places = await query(lat, lon, 30000);
+        show(places, lat, lon);
+        status.textContent = places.length ? `${Math.min(places.length, 10)} hospitals found` : 'No hospitals found within 30 km.';
+      } catch (e) {
+        status.textContent = 'Could not load hospitals. Please try again.';
+      }
+    }
+
+    form.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const text = document.getElementById('place').value.trim();
+      if (!text) return;
+      reset(); busy(true);
+      status.textContent = 'Finding that place…';
+      try {
+        const [hit] = await getJSON(nominatim + 'search?' + new URLSearchParams(
+          { q: text, format: 'jsonv2', limit: 1, addressdetails: 1, 'accept-language': 'en' }));
+        if (!hit) {
+          status.textContent = 'Place not found. Try adding the district, state or country.';
+        } else {
+          showEmergency(hit.address?.country_code, hit.address?.country);
+          origin = `&origin=${+hit.lat},${+hit.lon}`;
+          await search(+hit.lat, +hit.lon);
+          status.textContent = `${status.textContent} near ${hit.display_name}`;
+        }
+      } catch (e) {
+        status.textContent = 'Could not look up that place. Please try again.';
+      }
+      busy(false);
+    });
+
+    function km(a, b, c, d) {
+      const r = Math.PI / 180;
+      const h = Math.sin((c - a) * r / 2) ** 2 +
+        Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2;
+      return 12742 * Math.asin(Math.sqrt(h));
+    }
+
+    async function query(lat, lon, radius) {
+      const q = `[out:json][timeout:25];nwr["amenity"="hospital"](around:${radius},${lat},${lon});out center tags;`;
+      const res = await fetch('https://overpass-api.de/api/interpreter',
+        { method: 'POST', body: new URLSearchParams({ data: q }) });
+      if (!res.ok) throw new Error(res.status);
+      return (await res.json()).elements.filter(e => e.tags && e.tags.name);
+    }
+
+    function link(parent, text, href, cls) {
+      const a = document.createElement('a');
+      a.textContent = text; a.href = href; a.className = cls;
+      if (href.startsWith('http')) { a.target = '_blank'; a.rel = 'noopener'; }
+      parent.appendChild(a);
+    }
+
+    function el(tag, cls, text) {
+      const e = document.createElement(tag);
+      e.className = cls; e.textContent = text || '';
+      return e;
+    }
+
+    let origin = '';
+
+    function show(places, lat, lon) {
+      const select = document.getElementById('disease');
+      const want = tagFor[select.value];
+      const items = places.map(e => {
+        const y = e.lat ?? e.center.lat, x = e.lon ?? e.center.lon, t = e.tags;
+        const match = !!want && ((t['healthcare:speciality'] || '').includes(want) ||
+          (want === 'emergency' && t.emergency === 'yes'));
+        return { t, y, x, match, d: km(lat, lon, y, x) };
+      }).sort((a, b) => (b.match - a.match) || (a.d - b.d)).slice(0, 10);
+
+      for (const h of items) {
+        const li = el('li', 'card');
+        const top = el('div', 'top');
+        top.append(el('h2', '', h.t.name), el('span', 'dist', `${h.d.toFixed(1)} km straight line`));
+        li.append(top);
+        const address = h.t['addr:full'] ||
+          ['addr:street', 'addr:suburb', 'addr:city'].map(k => h.t[k]).filter(Boolean).join(', ');
+        if (address) li.append(el('p', 'address', address));
+        if (h.match) li.append(el('span', 'badge', select.value.replace(/\b\w/g, c => c.toUpperCase())));
+        const actions = el('div', 'actions');
+        link(actions, 'Directions', `https://www.google.com/maps/dir/?api=1&destination=${h.y},${h.x}${origin}`, 'primary');
+        const phone = h.t.phone || h.t['contact:phone'];
+        if (phone) link(actions, 'Call', 'tel:' + phone.split(';')[0].replace(/\s/g, ''), '');
+        const web = h.t.website || h.t['contact:website'];
+        if (web && /^https?:/i.test(web)) link(actions, 'Website', web, '');
+        li.append(actions);
+        list.appendChild(li);
+      }
+    }
+
+    btn.addEventListener('click', () => {
+      reset();
+      if (!navigator.geolocation) { status.textContent = 'Your browser does not support location. Enter a location instead.'; return; }
+      busy(true);
+      status.textContent = 'Waiting for your permission…';
+      navigator.geolocation.getCurrentPosition(async pos => {
+        const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+        origin = '';
+        // Look up the country without holding back the hospital search
+        getJSON(nominatim + 'reverse?' + new URLSearchParams(
+          { lat, lon, format: 'jsonv2', zoom: 3, 'accept-language': 'en' }))
+          .then(r => showEmergency(r.address?.country_code, r.address?.country))
+          .catch(() => showEmergency());
+        await search(lat, lon);
+        const about = accuracy < 1000 ? `${Math.round(accuracy)} m` : `${(accuracy / 1000).toFixed(1)} km`;
+        status.textContent += `. Your location is accurate to about ${about}.`
+          + (accuracy > 1000 ? ' Enter your area for better results.' : '');
+        busy(false);
+      }, err => {
+        status.textContent = (err.code === 1 ? 'Location permission was not given.' : 'Could not get your location.')
+          + ' Enter a location instead.';
+        busy(false);
+        document.getElementById('place').focus();
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    });
+
+    const ask = document.getElementById('ask');
+    document.getElementById('allow').addEventListener('click', () => { ask.close(); btn.click(); });
+    document.getElementById('skip').addEventListener('click', () => { ask.close(); document.getElementById('place').focus(); });
+    ask.showModal();
+  })();
+</script>
+</body>
+</html>
